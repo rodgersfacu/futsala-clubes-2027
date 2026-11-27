@@ -24,6 +24,39 @@ export function render({ usuario, csrf, avisos, datos }) {
             vacioTexto: 'Todos',
             opciones: ['Sin plan', 'Abierta', 'Cerrada', 'Archivada'].map((e) => ({ valor: e, texto: e })),
           })}
+          ${ui.seleccion({
+            nombre: 'prioridad',
+            etiqueta: 'Prioridad',
+            valor: datos.prioridad,
+            vacioTexto: 'Todas',
+            opciones: [
+              { valor: '1', texto: '1 · absoluta' },
+              { valor: '2', texto: '2 · importante' },
+              { valor: '3', texto: '3 · normal' },
+              { valor: '4', texto: '4 · baja' },
+            ],
+          })}
+          ${ui.seleccion({
+            nombre: 'avance',
+            etiqueta: 'Avance',
+            valor: datos.avance,
+            vacioTexto: 'Cualquiera',
+            opciones: datos.avances,
+          })}
+          ${ui.seleccion({
+            nombre: 'responsable',
+            etiqueta: 'Responsable',
+            valor: datos.responsable,
+            vacioTexto: 'Cualquiera',
+            opciones: [{ valor: 'ninguno', texto: 'Sin asignar' }, ...ui.opcionesUsuarios(datos.usuariosActivos, { incluirVacio: false })],
+          })}
+          ${ui.seleccion({
+            nombre: 'orden',
+            etiqueta: 'Ordenar por',
+            valor: datos.orden,
+            vacioTexto: 'Nombre',
+            opciones: [{ valor: 'prioridad', texto: 'Prioridad' }],
+          })}
           <div class="acciones-fila" style="align-self:end">
             ${ui.boton('Filtrar', { clase: 'boton boton--secundario' })}
             ${ui.enlace('/clubes', 'Limpiar', { clase: 'boton boton--texto' })}
@@ -37,7 +70,8 @@ export function render({ usuario, csrf, avisos, datos }) {
       cuerpo:
         datos.clubes.length === 0
           ? ui.vacio(
-              datos.busqueda || datos.estado ? 'Ningún club coincide con el filtro.' : 'Todavía no hay clubes cargados.',
+              datos.busqueda || datos.estado || datos.prioridad || datos.avance || datos.responsable
+                ? 'Ningún club coincide con el filtro.' : 'Todavía no hay clubes cargados.',
               puedeCrear ? 'Usá el formulario de abajo para crear el primero.' : null,
             )
           : html`<ul class="lista-limpia">

@@ -1,7 +1,7 @@
 import { todos, uno, enTransaccion, RUTA_DB } from '../db.js';
 import * as auth from '../auth.js';
 import { ErrorNegocio, ErrorNoEncontrado, ErrorPermiso } from '../lib/errores.js';
-import { hoy, fechaCorta, lunesDe, domingoDe, sumarDias, mesDe } from '../lib/fechas.js';
+import { hoy, fechaCorta, lunesDe, domingoDe, sumarDias, mesDe, ahoraLocal } from '../lib/fechas.js';
 import * as entrega from '../lib/entrega.js';
 
 import * as usuarios from '../dominio/usuarios.js';
@@ -55,6 +55,7 @@ export const rutas = [
   ['GET', '/clubes/:id', verClub],
   ['GET', '/clubes/:id/imprimir', imprimirClub],
   ['POST', '/clubes/:id', editarClub],
+  ['POST', '/clubes/:id/contacto', editarContactoClub],
   ['POST', '/clubes/:id/plan', crearPlan],
 
   ['POST', '/planes/:id/cerrar', accionPlan(planes.cerrar)],
@@ -356,13 +357,22 @@ function verClubes(ctx) {
   soloLectura(ctx);
   const busqueda = ctx.query.get('q') || '';
   const estado = ctx.query.get('estado') || '';
+  const prioridad = ctx.query.get('prioridad') || '';
+  const avance = ctx.query.get('avance') || '';
+  const responsable = ctx.query.get('responsable') || '';
+  const orden = ctx.query.get('orden') || '';
   return {
     html: paginaClubes.render({
       ...ctx,
       datos: {
-        clubes: clubes.listar({ busqueda, estado, anioObjetivo: CICLO }),
+        clubes: clubes.listar({ busqueda, estado, anioObjetivo: CICLO, prioridad, avance, responsable, orden }),
         busqueda,
         estado,
+        prioridad,
+        avance,
+        responsable,
+        orden,
+        avances: clubes.AVANCES,
         ...listasDeUsuarios(),
       },
     }),
@@ -438,6 +448,11 @@ function imprimirClub(ctx) {
 function editarClub(ctx) {
   const club = clubes.editar(ctx.usuario, ctx.params.id, ctx.cuerpo);
   return { redirect: `/clubes/${club.id}`, aviso: { tono: 'exito', texto: 'Guardamos los datos del club.' } };
+}
+
+function editarContactoClub(ctx) {
+  const club = clubes.editarContacto(ctx.usuario, ctx.params.id, ctx.cuerpo);
+  return { redirect: `/clubes/${club.id}`, aviso: { tono: 'exito', texto: 'Guardamos el contacto del club.' } };
 }
 
 function crearPlan(ctx) {
@@ -689,6 +704,7 @@ function verAgenda(ctx) {
         cruces,
         clubesConReuniones: reuniones.clubesConReuniones(),
         hoy: hoy(),
+        ahora: ahoraLocal(),
         ...listasDeUsuarios(),
       },
     }),

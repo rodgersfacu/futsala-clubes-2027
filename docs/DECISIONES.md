@@ -155,9 +155,12 @@ ningún compromiso abierto y ningún conflicto de duplicados.
 
 - **Dirección:** prepara planes, agenda, asigna, aprueba cierre, actas y resultados finales,
   y reabre con motivo.
-- **Colaborador:** escribe el contenido de las actas que le asignaron mientras no estén
-  aprobadas; crea compromisos desde esas actas y resuelve los que tiene a cargo mientras
-  estén abiertos. No toca agenda, equipo, plan, cantidades ni resultado final.
+- **Ayudante** (antes "Colaborador"): coordina con el club y agenda las reuniones; escribe
+  el contenido de las actas que le asignaron mientras no estén aprobadas; crea compromisos
+  desde esas actas y resuelve los que tiene a cargo mientras estén abiertos. Desde el
+  27/11/2026 también carga el **contacto del club** (localidad, contacto, correo y
+  teléfono): estaba vacío en los 245 clubes y es quien llama. No toca nombre, prioridad,
+  responsable ni notas del club, ni equipo, plan, cantidades o resultado final.
 - **Consulta:** lectura. Usuario inactivo o sin identidad: sin acceso a los datos.
 - Nadie cambia su propio rol ni su propio acceso desde los formularios, ni siquiera para
   dejarlo igual. Siempre tiene que quedar al menos una Dirección activa.

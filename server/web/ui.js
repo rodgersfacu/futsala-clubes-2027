@@ -115,7 +115,14 @@ export function tabla({ columnas, filas, vacioTexto = 'No hay registros.', clase
     <div class="tabla-envoltorio">
       <table class="tabla ${crudo(clase)}">
         <thead><tr>${columnas.map((c) => html`<th>${c}</th>`)}</tr></thead>
-        <tbody>${filas.map((fila) => html`<tr>${fila.map((celda) => html`<td>${celda}</td>`)}</tr>`)}</tbody>
+        <tbody>${filas.map(
+          // data-etiqueta: en el celular algunas tablas se apilan y cada celda dice qué es.
+          (fila) => html`<tr>${fila.map((celda, i) =>
+            typeof columnas[i] === 'string'
+              ? html`<td data-etiqueta="${columnas[i]}">${celda}</td>`
+              : html`<td>${celda}</td>`,
+          )}</tr>`,
+        )}</tbody>
       </table>
     </div>`;
 }

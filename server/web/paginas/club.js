@@ -10,7 +10,7 @@ export function render({ usuario, csrf, avisos, datos }) {
 
   const contenido = plan
     ? conPlan({ usuario, csrf, datos, esDireccion, puedeEscribir })
-    : sinPlan({ csrf, datos, esDireccion });
+    : sinPlan({ csrf, datos, esDireccion, puedeEscribir });
 
   return pagina({
     titulo: club.nombre,
@@ -24,13 +24,13 @@ export function render({ usuario, csrf, avisos, datos }) {
   });
 }
 
-function sinPlan({ csrf, datos, esDireccion }) {
+function sinPlan({ csrf, datos, esDireccion, puedeEscribir }) {
   return html`
     ${ui.aviso('Este club todavía no tiene plan del ciclo 2026/2027.', {
       tono: 'aviso',
       titulo: 'Próximo paso',
     })}
-    ${datosDelClub({ csrf, datos, esDireccion })}
+    ${datosDelClub({ csrf, datos, esDireccion, puedeEscribir })}
     ${esDireccion
       ? ui.tarjeta({
           titulo: 'Crear el plan del ciclo 2026/2027',
@@ -104,7 +104,7 @@ function conPlan({ usuario, csrf, datos, esDireccion, puedeEscribir }) {
 
     ${tarjetaCompromisos({ datos })}
 
-    ${datosDelClub({ csrf, datos, esDireccion })}
+    ${datosDelClub({ csrf, datos, esDireccion, puedeEscribir })}
 
     ${tarjetaHistorial(datos.historial)}`;
 }
@@ -613,7 +613,7 @@ function tarjetaReconfirmacion({ csrf, datos, esDireccion, puedeEscribir }) {
   });
 }
 
-function datosDelClub({ csrf, datos, esDireccion }) {
+function datosDelClub({ csrf, datos, esDireccion, puedeEscribir }) {
   const { club } = datos;
   return ui.detalleAbrible({
     titulo: 'Datos del club',
@@ -661,7 +661,27 @@ function datosDelClub({ csrf, datos, esDireccion }) {
               })}
               <div style="align-self:end">${ui.boton('Guardar datos del club', { clase: 'boton boton--chico' })}</div>`,
           })
-        : ui.listaDatos(html`
+        : puedeEscribir
+          ? html`
+              ${ui.formulario({
+                accion: `/clubes/${club.id}/contacto`,
+                csrf,
+                version: club.version,
+                clase: 'formulario--filas',
+                cuerpo: html`
+                  ${ui.campo({ nombre: 'localidad', etiqueta: 'Localidad', valor: club.localidad })}
+                  ${ui.campo({ nombre: 'contacto_nombre', etiqueta: 'Contacto', valor: club.contacto_nombre })}
+                  ${ui.campo({ nombre: 'contacto_email', etiqueta: 'Correo', tipo: 'email', valor: club.contacto_email })}
+                  ${ui.campo({ nombre: 'contacto_telefono', etiqueta: 'Teléfono', valor: club.contacto_telefono })}
+                  <div style="align-self:end">${ui.boton('Guardar contacto', { clase: 'boton boton--chico' })}</div>`,
+              })}
+              <p class="menor">El resto de los datos del club lo cambia Dirección.</p>
+              ${ui.listaDatos(html`
+                ${ui.dato('Responsable', club.responsable_nombre)}
+                ${ui.dato('Prioridad', ui.etiquetaPrioridad(club.prioridad))}
+                ${ui.dato('Análisis 2026', club.analisis_url ? ui.enlace(club.analisis_url, 'Abrir enlace') : null)}
+              `)}`
+          : ui.listaDatos(html`
             ${ui.dato('Localidad', club.localidad)}
             ${ui.dato('Contacto', club.contacto_nombre)}
             ${ui.dato('Correo', club.contacto_email)}
@@ -703,6 +723,7 @@ function tarjetaHistorial(historial) {
 const EVENTOS = {
   'club.creado': 'Club creado',
   'club.editado': 'Datos del club editados',
+  'club.contacto': 'Contacto del club cargado',
   'plan.creado': 'Plan del ciclo creado',
   'plan.editado': 'Plan editado',
   'plan.cerrado': 'Plan cerrado',

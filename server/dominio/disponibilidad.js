@@ -187,6 +187,11 @@ export function revisar(usuarioId, inicio, fin) {
     };
   }
 
+  // Quien nunca cargó horarios no dijo cuándo puede: avisar "fuera de horario" en cada
+  // reunión era ruido que nadie leía. Las ausencias, de arriba, se siguen avisando.
+  const cargoAlguno = todos('SELECT 1 FROM disponibilidad WHERE usuario_id = ? LIMIT 1', usuarioId).length > 0;
+  if (!cargoAlguno) return { disponible: true, motivo: null };
+
   const franjas = todos(
     'SELECT * FROM disponibilidad WHERE usuario_id = ? AND dia_semana = ? ORDER BY desde',
     usuarioId,

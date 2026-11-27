@@ -36,6 +36,26 @@ export function render({ usuario, csrf, avisos, datos }) {
         </div>`,
     })}
 
+    ${datos.reunionesSinMarcar.length === 0
+      ? ''
+      : ui.tarjeta({
+          titulo: 'Reuniones que ya pasaron',
+          subtitulo: 'Siguen como programadas. Marcá cada una como realizada (con su acta) o cancelala con el motivo.',
+          tono: 'aviso',
+          cuerpo: html`<ul class="lista-limpia">
+            ${datos.reunionesSinMarcar.map(
+              (m) => html`
+                <li class="item item--aviso">
+                  <span class="item__titulo">${ui.enlace(`/reuniones/${m.id}`, m.club_nombre)}</span>
+                  <span class="item__meta">
+                    ${ui.fechaHora(m.inicio)} ${ui.etiquetaModalidad(m.modalidad)} ·
+                    la tuvo ${m.director1_nombre || '—'} · acta: ${m.acta_responsable_nombre || 'sin asignar'}
+                  </span>
+                </li>`,
+            )}
+          </ul>`,
+        })}
+
     <div class="rejilla rejilla--2">
       ${ui.tarjeta({
         titulo: 'Próximas reuniones',

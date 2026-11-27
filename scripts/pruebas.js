@@ -2142,6 +2142,78 @@ seccion('24. Correo y contraseña, Google (Firebase) y solicitudes de acceso');
     auth.usuarioDeSesion({ futsala_sesion: valorCookie(auth.cookieSesion(colab2.id)) })?.id === colab2.id);
 }
 
+seccion('25. Lo que hacía falta para el uso diario');
+
+{
+  // Quien nunca cargó horarios no recibe el aviso de "fuera de horario" en cada reunión.
+  const martes = sumarDias(lunesDe(hoy()), 8);
+  ok(
+    'Sin horarios cargados nunca, no avisa fuera de horario',
+    disponibilidad.revisar(dir2.id, `${martes}T19:00`, `${martes}T20:00`).disponible === true,
+  );
+  disponibilidad.agregarAusencia(dir2, { desde: martes, hasta: martes, motivo: 'Viaje' });
+  ok(
+    'Pero una ausencia cargada se sigue avisando',
+    disponibilidad.revisar(dir2.id, `${martes}T19:00`, `${martes}T20:00`).motivo?.includes('Viaje'),
+  );
+
+  // Una reunión que ya terminó y sigue programada no es "próxima": es algo por resolver.
+  const clubPasada = clubes.crear(dir1, { nombre: 'Club de prueba Pasada', prioridad: '1' });
+  const planPasada = planes.crear(dir1, clubPasada.id, {});
+  const pasada = reuniones.crear(dir1, planPasada.id, {
+    fecha: sumarDias(hoy(), -2),
+    hora: '18:00',
+    director1_id: dir1.id,
+    acta_responsable_id: colab.id,
+  });
+  reuniones.programar(dir1, pasada.id);
+  const futura = reuniones.crear(dir1, planPasada.id, {
+    fecha: sumarDias(hoy(), 2),
+    hora: '18:00',
+    director1_id: dir1.id,
+    acta_responsable_id: colab.id,
+  });
+  reuniones.programar(dir1, futura.id);
+  const tablero = consultas.inicio(dir1);
+  ok('La reunión pasada sin marcar aparece para resolver', tablero.reunionesSinMarcar.some((m) => m.id === pasada.id));
+  ok('Y no aparece entre las próximas', !tablero.proximasReuniones.some((m) => m.id === pasada.id));
+  ok('La futura sigue entre las próximas', tablero.proximasReuniones.some((m) => m.id === futura.id));
+  ok('La futura no se marca como pendiente', !tablero.reunionesSinMarcar.some((m) => m.id === futura.id));
+
+  // Lista de clubes: filtrar por prioridad y por avance, y ordenar por prioridad.
+  const prioridad1 = clubes.listar({ prioridad: '1' });
+  ok('Filtra por prioridad', prioridad1.length > 0 && prioridad1.every((c) => c.prioridad === '1'));
+  const sinReunion = clubes.listar({ avance: 'sin-reunion' });
+  ok('"Sin reunión" no trae clubes con reunión programada', !sinReunion.some((c) => c.id === clubPasada.id));
+  ok('"Con reunión programada" sí lo trae', clubes.listar({ avance: 'agendada' }).some((c) => c.id === clubPasada.id));
+  const ordenados = clubes.listar({ orden: 'prioridad' });
+  ok(
+    'Ordenar por prioridad deja la 1 arriba y respeta el orden',
+    ordenados.every((c, i) => i === 0 || (Number(ordenados[i - 1].prioridad) || 9) <= (Number(c.prioridad) || 9)),
+  );
+  const alfabetico = clubes.listar({});
+  ok(
+    'Sin ordenar por prioridad, sigue por nombre como antes',
+    alfabetico.every((c, k) => k === 0 || alfabetico[k - 1].nombre <= c.nombre),
+  );
+
+  // El ayudante carga el contacto del club; el resto sigue siendo de Dirección.
+  const conContacto = acepta('El ayudante carga el teléfono del club', () =>
+    clubes.editarContacto(colab, clubPasada.id, { contacto_telefono: '11 5555-0000', contacto_nombre: 'Presidente' }),
+  );
+  ok('Queda guardado', clubes.obtener(clubPasada.id).contacto_telefono === '11 5555-0000');
+  ok('Y no toca la prioridad', conContacto && clubes.obtener(clubPasada.id).prioridad === '1');
+  rechaza('Consulta no carga contactos', () => clubes.editarContacto(consulta, clubPasada.id, { contacto_telefono: '1' }));
+  rechaza(
+    'El ayudante no edita el resto de los datos del club',
+    () => clubes.editar(colab, clubPasada.id, { nombre: 'Otro nombre', prioridad: '4' }),
+  );
+  ok(
+    'Queda en el historial quién cargó el contacto',
+    uno("SELECT count(*) AS n FROM historial WHERE tipo = 'club.contacto' AND actor_id = ?", colab.id).n === 1,
+  );
+}
+
 // --- Cierre -----------------------------------------------------------------
 
 cerrarBase();

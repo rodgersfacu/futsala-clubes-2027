@@ -379,6 +379,23 @@ input[type="checkbox"] { width: auto; }
    la de tiras se queda angosta, para que el renglón no quede todo lleno de recuadros. */
 .tabla.acordado td { vertical-align: top; }
 .tabla.acordado textarea { width: 100%; min-width: 11rem; min-height: 2.8rem; padding: .35rem .45rem; }
+/* En el celular el acta se escribe apilada: una tarjeta por disciplina, con el campo para
+   escribir a lo ancho. En tabla, la columna de lo acordado quedaba fuera de la pantalla. */
+@media (max-width: 699px) {
+  .tabla-envoltorio:has(> .tabla.acordado) { overflow-x: visible; margin: 0; padding: 0; }
+  .tabla.acordado { min-width: 0; }
+  .tabla.acordado thead { display: none; }
+  .tabla.acordado, .tabla.acordado tbody, .tabla.acordado tr, .tabla.acordado td { display: block; width: 100%; }
+  .tabla.acordado tr { padding: .6rem 0; border-bottom: 1px solid var(--borde); }
+  .tabla.acordado tr:last-child { border-bottom: none; }
+  .tabla.acordado td { border-bottom: none; padding: .2rem 0; }
+  .tabla.acordado td:first-child { font-size: 1rem; padding-bottom: .3rem; }
+  .tabla.acordado td:not(:first-child)::before {
+    content: attr(data-etiqueta); display: block; font-size: .75rem; color: var(--tinta-tenue);
+  }
+  .tabla.acordado td:empty::after { content: '—'; color: var(--tinta-tenue); }
+  .tabla.acordado textarea { min-width: 0; min-height: 4rem; font-size: 1rem; }
+}
 .tabla.acordado .entrada--numero { width: 4.5rem; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* --- Pestañas de la agenda ------------------------------------------------ */
@@ -477,6 +494,8 @@ input[type="checkbox"] { width: auto; }
 }
 .tarjeta--visita { border-color: color-mix(in srgb, var(--celeste) 45%, transparent); }
 .tarjeta--visita .tarjeta__cabecera { background: var(--celeste-tenue); }
+.tarjeta--aviso { border-color: color-mix(in srgb, var(--aviso) 55%, transparent); }
+.tarjeta--aviso .tarjeta__cabecera { background: var(--aviso-tenue); }
 
 /* --- Íconos de navegación ------------------------------------------------- */
 .icono { width: 1.15em; height: 1.15em; display: block; }

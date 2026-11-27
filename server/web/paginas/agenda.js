@@ -204,6 +204,7 @@ function item(m, { datos, mostrarFecha = true }) {
   const esHoy = soloFecha(m.inicio) === datos.hoy;
   const pasada = m.inicio && soloFecha(m.inicio) < datos.hoy;
   const sinActa = m.estado === 'Realizada' && m.acta_estado !== 'Validada';
+  const sinMarcar = m.estado === 'Programada' && m.fin && datos.ahora && m.fin < datos.ahora;
 
   return html`
     <li class="item ${m.estado === 'Cancelada'
@@ -236,6 +237,11 @@ function item(m, { datos, mostrarFecha = true }) {
         nota: ${m.acta_responsable_nombre || 'sin asignar'}
       </span>
       ${m.nota ? html`<span class="item__meta item__nota">${m.nota}</span>` : ''}
+      ${sinMarcar
+        ? html`<span class="item__meta">
+            ${ui.estado('Ya pasó: marcala como realizada o cancelala', { tono: 'aviso' })}
+          </span>`
+        : ''}
       ${sinActa && pasada
         ? html`<span class="item__meta">
             ${ui.estado(`se hizo hace ${diasEntre(soloFecha(m.inicio), datos.hoy)} día(s) y el acta sigue en ${m.acta_estado}`, { tono: 'aviso' })}

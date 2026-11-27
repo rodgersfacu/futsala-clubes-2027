@@ -1,7 +1,7 @@
 import { html, parrafos } from '../html.js';
 import * as ui from '../ui.js';
 import { pagina } from '../layout.js';
-import { fechaCorta, fechaHoraCorta } from '../../lib/fechas.js';
+import { fechaCorta, fechaHoraCorta, ahoraLocal } from '../../lib/fechas.js';
 import { nombreDia } from '../../dominio/disponibilidad.js';
 
 export function render({ usuario, csrf, avisos, datos }) {
@@ -45,6 +45,12 @@ export function render({ usuario, csrf, avisos, datos }) {
         `)}
         ${reunion.estado === 'Cancelada'
           ? ui.aviso(reunion.motivo_cancelacion, { tono: 'alerta', titulo: 'Reunión cancelada' })
+          : ''}
+        ${reunion.estado === 'Programada' && reunion.fin && reunion.fin < ahoraLocal()
+          ? ui.aviso(
+              'La reunión ya pasó y sigue como programada. Si se hizo, completá el acta más abajo y marcala como realizada; si no, cancelala con el motivo.',
+              { tono: 'aviso', titulo: 'Falta decir si se hizo' },
+            )
           : ''}
         ${datos.avisoDisponibilidad
           ? ui.aviso(datos.avisoDisponibilidad, {
