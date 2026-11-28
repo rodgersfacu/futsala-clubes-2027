@@ -1,5 +1,5 @@
 import { uno, todos } from '../db.js';
-import { hoy, sumarDias, fechaCorta } from '../lib/fechas.js';
+import { hoy, sumarDias, fechaCorta, ahoraLocal } from '../lib/fechas.js';
 import * as planes from './planes.js';
 import * as reuniones from './reuniones.js';
 import * as compromisos from './compromisos.js';
@@ -377,8 +377,22 @@ export function tiposDeEvento() {
 export function inicio(usuario) {
   const fecha = hoy();
   const enSieteDias = sumarDias(fecha, 7);
+  const ahora = ahoraLocal();
+  const reunionConNombres = `SELECT m.*, c.nombre AS club_nombre, p.club_id, d1.nombre AS director1_nombre,
+              d2.nombre AS director2_nombre, ar.nombre AS acta_responsable_nombre
+       FROM reunion m JOIN plan p ON p.id = m.plan_id JOIN club c ON c.id = p.club_id
+       LEFT JOIN usuario d1 ON d1.id = m.director1_id
+       LEFT JOIN usuario d2 ON d2.id = m.director2_id
+       LEFT JOIN usuario ar ON ar.id = m.acta_responsable_id`;
   return {
     indicadores: indicadores(),
+    // Ya terminaron y nadie dijo si se hicieron: no son "próximas", son una tarea pendiente.
+    reunionesSinMarcar: todos(
+      `${reunionConNombres}
+       WHERE m.estado = 'Programada' AND m.fin IS NOT NULL AND m.fin < ?
+       ORDER BY m.inicio LIMIT 20`,
+      ahora,
+    ),
     proximasReuniones: todos(
       `SELECT m.*, c.nombre AS club_nombre, p.club_id, d1.nombre AS director1_nombre,
               d2.nombre AS director2_nombre, ar.nombre AS acta_responsable_nombre
@@ -386,8 +400,9 @@ export function inicio(usuario) {
        LEFT JOIN usuario d1 ON d1.id = m.director1_id
        LEFT JOIN usuario d2 ON d2.id = m.director2_id
        LEFT JOIN usuario ar ON ar.id = m.acta_responsable_id
-       WHERE m.estado = 'Programada' AND m.inicio IS NOT NULL
+       WHERE m.estado = 'Programada' AND m.inicio IS NOT NULL AND (m.fin IS NULL OR m.fin >= ?)
        ORDER BY m.inicio LIMIT 8`,
+      ahora,
     ),
     actasPorRevisar: todos(
       `SELECT m.*, c.nombre AS club_nombre, p.club_id, ar.nombre AS acta_responsable_nombre

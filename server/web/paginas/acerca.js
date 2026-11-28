@@ -15,7 +15,7 @@ export function render({ usuario, csrf, avisos, datos }) {
       cuerpo: html`
         ${ui.listaDatos(html`
           ${ui.dato('Servidor', 'Node.js sin dependencias externas (módulos node:http y node:sqlite)')}
-          ${ui.dato('Base de datos', html`SQLite en un archivo propio: <span class="mono">${datos.rutaBase}</span>`)}
+          ${ui.dato('Base de datos', datos.rutaBase ? html`SQLite en un archivo propio: <span class="mono">${datos.rutaBase}</span>` : 'SQLite en Cloudflare (Durable Object), con 30 días para volver atrás')}
           ${ui.dato('Interfaz', 'HTML generado en el servidor, responsive, funciona sin JavaScript')}
           ${ui.dato('Dependencia de Google', 'Ninguna. No usa Sheets, AppSheet ni servicios de terceros')}
         `)}

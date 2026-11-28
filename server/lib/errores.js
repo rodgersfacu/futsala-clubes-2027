@@ -39,8 +39,11 @@ export class ErrorConflictoVersion extends ErrorNegocio {
 
 /** Traduce violaciones de restricción de SQLite a mensajes legibles. */
 export function traducirErrorSqlite(error) {
-  const texto = String(error?.message || '');
-  if (!/constraint|SQLITE_/i.test(texto)) return null;
+  // El SQLite de Cloudflare agrega el código al final ("…: SQLITE_CONSTRAINT (extended:
+  // SQLITE_CONSTRAINT_TRIGGER)"). Se saca para que el mensaje quede igual que en Node.
+  const original = String(error?.message || '');
+  if (!/constraint|SQLITE_/i.test(original)) return null;
+  const texto = original.replace(/: SQLITE_[A-Z_]+( \(extended: SQLITE_[A-Z_]+\))?$/, '');
 
   if (/UNIQUE constraint failed: plan\.club_id/.test(texto)) {
     return 'Ese club ya tiene un plan para el ciclo. Hay uno por club y ciclo.';

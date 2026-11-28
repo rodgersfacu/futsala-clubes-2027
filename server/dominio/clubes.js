@@ -1,5 +1,5 @@
 import { uno, todos, ejecutar, enTransaccion } from '../db.js';
-import { nuevoId, exigirDireccion } from '../auth.js';
+import { nuevoId, exigirDireccion, exigirEscritura } from '../auth.js';
 import { ahora } from '../lib/fechas.js';
 import { ErrorNoEncontrado } from '../lib/errores.js';
 import * as v from '../lib/validar.js';
@@ -33,7 +33,33 @@ export function exigir(id) {
 }
 
 /** Listado con el plan del ciclo, avance y próxima acción ya resueltos. */
-export function listar({ busqueda = '', estado = '', soloActivos = false, anioObjetivo = 2027 } = {}) {
+/** En qué punto del circuito está cada club, para filtrar la lista. */
+export const AVANCES = [
+  { valor: 'sin-reunion', texto: 'Sin reunión todavía' },
+  { valor: 'agendada', texto: 'Con reunión programada' },
+  { valor: 'sin-acta', texto: 'Reunión hecha, acta sin aprobar' },
+  { valor: 'acta-aprobada', texto: 'Acta aprobada, falta reconfirmar' },
+  { valor: 'reconfirmado', texto: 'Resultado final validado' },
+];
+
+function avanceDe(f) {
+  if (f.recon_validada_en) return 'reconfirmado';
+  if (f.actas_validadas > 0) return 'acta-aprobada';
+  if (f.reuniones_realizadas > 0) return 'sin-acta';
+  if (f.reuniones_programadas > 0) return 'agendada';
+  return 'sin-reunion';
+}
+
+export function listar({
+  busqueda = '',
+  estado = '',
+  soloActivos = false,
+  anioObjetivo = 2027,
+  prioridad = '',
+  avance = '',
+  responsable = '',
+  orden = '',
+} = {}) {
   const termino = v.normalizar(busqueda);
   const filas = todos(
     `SELECT c.*,
@@ -45,6 +71,7 @@ export function listar({ busqueda = '', estado = '', soloActivos = false, anioOb
             (SELECT count(*) FROM plan_detalle d WHERE d.plan_id = p.id) AS disciplinas,
             (SELECT count(*) FROM reunion m WHERE m.plan_id = p.id AND m.acta_estado = 'Validada') AS actas_validadas,
             (SELECT count(*) FROM reunion m WHERE m.plan_id = p.id AND m.estado = 'Programada') AS reuniones_programadas,
+            (SELECT count(*) FROM reunion m WHERE m.plan_id = p.id AND m.estado = 'Realizada') AS reuniones_realizadas,
             (SELECT count(*) FROM compromiso k JOIN reunion m2 ON m2.id = k.reunion_id
               WHERE m2.plan_id = p.id AND k.estado IN ('Pendiente','En curso')) AS tareas_abiertas,
             (SELECT count(*) FROM conflicto f WHERE f.plan_id = p.id AND f.estado = 'Abierto') AS conflictos
@@ -59,7 +86,16 @@ export function listar({ busqueda = '', estado = '', soloActivos = false, anioOb
   return filas
     .filter((f) => (soloActivos ? f.activo === 1 : true))
     .filter((f) => (termino ? f.nombre_norm.includes(termino) || v.normalizar(f.localidad).includes(termino) : true))
-    .filter((f) => (estado ? (f.plan_estado || 'Sin plan') === estado : true));
+    .filter((f) => (estado ? (f.plan_estado || 'Sin plan') === estado : true))
+    .filter((f) => (prioridad ? String(f.prioridad ?? '') === prioridad : true))
+    .filter((f) => (avance ? f.plan_id && avanceDe(f) === avance : true))
+    .filter((f) =>
+      responsable === 'ninguno' ? !f.responsable_id : responsable ? f.responsable_id === responsable : true,
+    )
+    .sort((a, b) =>
+      // Por prioridad: 1 absoluta primero; sin prioridad al final; a igual prioridad, por nombre.
+      orden === 'prioridad' ? (Number(a.prioridad) || 9) - (Number(b.prioridad) || 9) : 0,
+    );
 }
 
 /** Clubes con nombre parecido: aviso, no bloqueo. Los homónimos son posibles. */
@@ -131,6 +167,45 @@ export function editar(actor, clubId, datos) {
       entidadId: club.id,
       datosAnteriores: soloCampos(club),
       datosPosteriores: soloCampos(guardado),
+    });
+    return guardado;
+  });
+}
+
+/**
+ * El contacto del club lo puede cargar también el ayudante, que es quien coordina las
+ * reuniones y necesita el teléfono. El resto (nombre, prioridad, responsable, notas,
+ * activo) sigue siendo de Dirección.
+ */
+export const CAMPOS_CONTACTO = ['localidad', 'contacto_nombre', 'contacto_email', 'contacto_telefono'];
+
+export function editarContacto(actor, clubId, datos) {
+  exigirEscritura(actor, 'cargar el contacto del club');
+  const club = exigir(clubId);
+  const campos = {
+    localidad: v.texto(datos.localidad),
+    contacto_nombre: v.texto(datos.contacto_nombre),
+    contacto_email: v.email(datos.contacto_email, 'El correo de contacto'),
+    contacto_telefono: v.texto(datos.contacto_telefono),
+  };
+
+  return enTransaccion(() => {
+    const guardado = actualizar({
+      tabla: 'club',
+      id: club.id,
+      campos,
+      version: datos.version ?? null,
+      etiquetas: ETIQUETAS,
+      volverA: `/clubes/${club.id}`,
+    });
+    const soloContacto = (c) => Object.fromEntries(CAMPOS_CONTACTO.map((k) => [k, c[k]]));
+    registrar({
+      actor,
+      tipo: 'club.contacto',
+      entidad: 'club',
+      entidadId: club.id,
+      datosAnteriores: soloContacto(club),
+      datosPosteriores: soloContacto(guardado),
     });
     return guardado;
   });

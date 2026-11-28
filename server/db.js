@@ -1,10 +1,22 @@
-// Acceso a la base SQLite integrada de Node (node:sqlite). Sin dependencias externas.
-import { DatabaseSync } from 'node:sqlite';
+// Acceso a la base SQLite. Sin dependencias externas.
+//
+// Hay dos motores con la misma forma de uso (exec, prepare().get/all/run):
+// - En una computadora, el SQLite integrado de Node (node:sqlite), sobre un archivo.
+// - En Cloudflare, el SQLite propio del Durable Object (ver server/cloudflare/). Ese lo
+//   enchufa el Worker con `usarMotorExterno` antes de abrir la base.
+// Los dos responden sin esperas, así que el resto del código no sabe en cuál corre.
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const aqui = dirname(fileURLToPath(import.meta.url));
+// En el Worker el código viaja empaquetado y no hay una carpeta de verdad detrás.
+const aqui = (() => {
+  try {
+    return dirname(fileURLToPath(import.meta.url));
+  } catch {
+    return '/';
+  }
+})();
 export const RAIZ = join(aqui, '..');
 
 /**
@@ -31,11 +43,40 @@ export const RUTA_DB = process.env.FUTSALA_DB || join(DIR_DATOS, 'futsala.db');
 
 let db = null;
 
+// { abrir: () => conexión, esquema: texto de esquema.sql }. Solo lo usa el Worker.
+let externo = null;
+
+/**
+ * Cambia el motor por uno que no es un archivo (el SQLite del Durable Object). La
+ * conexión tiene que ofrecer exec, prepare y transaccion(fn), y el esquema llega como
+ * texto porque ahí no hay archivos que leer.
+ */
+/** Si la base es la de Cloudflare y no un archivo de esta computadora. */
+export function enLaNube() {
+  return externo !== null;
+}
+
+export function usarMotorExterno(config) {
+  cerrarBase();
+  externo = config;
+}
+
 export function abrirBase({ ruta = RUTA_DB } = {}) {
   if (db) return db;
+  if (externo) {
+    // El Durable Object aplica siempre las claves foráneas y no deja apagarlas, ni
+    // tocar el modo del diario: de eso se ocupa Cloudflare. Su base nace con el esquema
+    // de hoy, así que no tiene tablas viejas que reconstruir.
+    db = externo.abrir();
+    aplicarEsquema(db);
+    return db;
+  }
   if (ruta !== ':memory:') {
     mkdirSync(dirname(ruta), { recursive: true });
   }
+  // Se pide al abrir y no arriba de todo, para que el Worker pueda cargar este archivo
+  // sin tener node:sqlite.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   db = new DatabaseSync(ruta);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
@@ -45,6 +86,27 @@ export function abrirBase({ ruta = RUTA_DB } = {}) {
   db.exec('PRAGMA foreign_keys = ON');
   aplicarEsquema(db);
   return db;
+}
+
+/**
+ * Corre fn en una transacción de esa conexión. El Durable Object no acepta BEGIN ni
+ * COMMIT sueltos: trae su propia forma, que la conexión ofrece como `transaccion`.
+ */
+function transaccionEn(conexion, fn) {
+  if (conexion.transaccion) return conexion.transaccion(fn);
+  conexion.exec('BEGIN IMMEDIATE');
+  try {
+    const resultado = fn();
+    conexion.exec('COMMIT');
+    return resultado;
+  } catch (error) {
+    try {
+      conexion.exec('ROLLBACK');
+    } catch {
+      // si la transaccion ya se deshizo, el error original es el relevante
+    }
+    throw error;
+  }
 }
 
 /**
@@ -125,13 +187,12 @@ function aplicarEsquema(conexion) {
   const yaCreada = conexion
     .prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'usuario'`)
     .get().n;
-  const sql = readFileSync(join(aqui, 'esquema.sql'), 'utf8');
+  const sql = textoDelEsquema();
   if (yaCreada) {
     // El esquema es idempotente: volver a aplicarlo crea lo que falte (tablas o índices
     // nuevos) sin tocar lo que ya existe. Cambiar una restricción sigue necesitando
     // recrear la base.
-    conexion.exec('BEGIN IMMEDIATE');
-    try {
+    transaccionEn(conexion, () => {
       // El orden importa: primero están las columnas nuevas, después se mudan los datos
       // que las necesitan, recién entonces se sueltan los disparadores que miran las
       // columnas viejas (SQLite no deja borrar una columna que un disparador nombra) y
@@ -141,21 +202,14 @@ function aplicarEsquema(conexion) {
       refrescarDisparadores(conexion, sql);
       quitarColumnas(conexion);
       conexion.exec(sql);
-      conexion.exec('COMMIT');
-    } catch (error) {
-      conexion.exec('ROLLBACK');
-      throw error;
-    }
+    });
     return;
   }
-  conexion.exec('BEGIN IMMEDIATE');
-  try {
-    conexion.exec(sql);
-    conexion.exec('COMMIT');
-  } catch (error) {
-    conexion.exec('ROLLBACK');
-    throw error;
-  }
+  transaccionEn(conexion, () => conexion.exec(sql));
+}
+
+export function textoDelEsquema() {
+  return externo ? externo.esquema : readFileSync(join(aqui, 'esquema.sql'), 'utf8');
 }
 
 /**
@@ -170,6 +224,9 @@ const COLUMNAS_AGREGADAS = [
   ['reunion', 'fecha_recontacto', 'TEXT'],
   ['club', 'prioridad', `TEXT NOT NULL DEFAULT '3' CHECK (prioridad IN ('1', '2', '3', '4'))`],
   ['reconfirmacion', 'reunion_id', 'TEXT REFERENCES reunion(id) ON DELETE RESTRICT'],
+  // Ingreso con contraseña y con Google (Firebase).
+  ['usuario', 'clave_hash', 'TEXT'],
+  ['usuario', 'google_sub', 'TEXT'],
 ];
 
 /**
@@ -298,19 +355,9 @@ export function enTransaccion(fn) {
       profundidad -= 1;
     }
   }
-  conexion.exec('BEGIN IMMEDIATE');
   profundidad = 1;
   try {
-    const resultado = fn();
-    conexion.exec('COMMIT');
-    return resultado;
-  } catch (error) {
-    try {
-      conexion.exec('ROLLBACK');
-    } catch {
-      // si la transaccion ya se deshizo, el error original es el relevante
-    }
-    throw error;
+    return transaccionEn(conexion, fn);
   } finally {
     profundidad = 0;
   }

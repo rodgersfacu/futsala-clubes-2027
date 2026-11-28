@@ -27,6 +27,8 @@ const { registrar } = await import('../server/dominio/registro.js');
 const { registrarConflicto } = await import('../server/dominio/conflictos.js');
 const accesos = await import('../server/dominio/accesos.js');
 const disponibilidad = await import('../server/dominio/disponibilidad.js');
+const tunel = await import('../server/lib/tunel.js');
+const entrega = await import('../server/lib/entrega.js');
 
 abrirBase();
 
@@ -1924,6 +1926,368 @@ rechaza(
   () => ejecutar(`UPDATE club SET prioridad = '' WHERE id = ?`, clubPrio.id),
   'CHECK|constraint',
 );
+
+seccion('21. Publicar con Cloudflare Tunnel desde una máquina propia');
+
+ok('Sin nada, escucha solo en esta máquina', tunel.interfazDe({}) === '127.0.0.1');
+ok('En modo público sin más, escucha en todas (Docker)', tunel.interfazDe({ FUTSALA_PUBLICO: '1' }) === '0.0.0.0');
+ok(
+  'En modo público con túnel, escucha solo en esta máquina',
+  tunel.interfazDe({ FUTSALA_PUBLICO: '1', FUTSALA_INTERFAZ: '127.0.0.1' }) === '127.0.0.1',
+);
+
+ok('El dominio solo se completa con https', tunel.direccionPublica('reuniones.ejemplo.com.ar') === 'https://reuniones.ejemplo.com.ar');
+ok('La barra final se descarta', tunel.direccionPublica('https://reuniones.ejemplo.com.ar/') === 'https://reuniones.ejemplo.com.ar');
+ok('Por http no sirve: el enlace de acceso viajaría sin cifrar', tunel.direccionPublica('http://reuniones.ejemplo.com.ar') === null);
+ok('Con una ruta no sirve', tunel.direccionPublica('https://ejemplo.com.ar/reuniones') === null);
+ok('localhost no es una dirección pública', tunel.direccionPublica('https://localhost') === null);
+ok('Una IP suelta tampoco', tunel.direccionPublica('https://192.168.0.10') === null);
+ok('Vacío tampoco', tunel.direccionPublica('') === null);
+
+const entornoTunel = {
+  FUTSALA_PUBLICO: '1',
+  FUTSALA_PROXY: '1',
+  FUTSALA_INTERFAZ: '127.0.0.1',
+  FUTSALA_BASE_URL: 'https://reuniones.ejemplo.com.ar',
+  FUTSALA_SECRETO: 'x'.repeat(64),
+};
+ok('La configuración completa del túnel no tiene problemas', tunel.problemasDelTunel(entornoTunel).length === 0);
+for (const [quitar, tema] of [
+  ['FUTSALA_PUBLICO', 'PUBLICO'],
+  ['FUTSALA_PROXY', 'PROXY'],
+  ['FUTSALA_SECRETO', 'SECRETO'],
+  ['FUTSALA_BASE_URL', 'BASE_URL'],
+]) {
+  const sin = { ...entornoTunel };
+  delete sin[quitar];
+  const problemas = tunel.problemasDelTunel(sin);
+  ok(`Sin ${quitar} no arranca, y dice qué falta`, problemas.length === 1 && problemas[0].includes(tema));
+}
+ok(
+  'Un secreto corto no alcanza',
+  tunel.problemasDelTunel({ ...entornoTunel, FUTSALA_SECRETO: 'corto' }).some((p) => p.includes('SECRETO')),
+);
+ok(
+  'Escuchando en todas las interfaces no arranca detrás del túnel',
+  tunel.problemasDelTunel({ ...entornoTunel, FUTSALA_INTERFAZ: '0.0.0.0' }).some((p) => p.includes('INTERFAZ')),
+);
+ok(
+  'Ni sin decir dónde escuchar: en modo público eso sería todas',
+  tunel.problemasDelTunel({ ...entornoTunel, FUTSALA_INTERFAZ: '' }).some((p) => p.includes('INTERFAZ')),
+);
+
+seccion('22. La pantalla de acceso dice dónde aparece el enlace');
+
+ok('En esta máquina sola, la pantalla lo sabe', entrega.soloEnEstaMaquina({}) === true);
+ok('Abierta a la red local, no', entrega.soloEnEstaMaquina({ FUTSALA_RED: '1' }) === false);
+ok('Publicada en un servidor, no', entrega.soloEnEstaMaquina({ FUTSALA_PUBLICO: '1' }) === false);
+ok(
+  'Publicada con túnel tampoco, aunque escuche en 127.0.0.1',
+  entrega.soloEnEstaMaquina({ FUTSALA_PUBLICO: '1', FUTSALA_INTERFAZ: '127.0.0.1' }) === false,
+);
+ok(
+  'En esta máquina dice que el enlace aparece en la ventana de la aplicación',
+  /ventana donde corre/.test(entrega.comoLlega({})) && entrega.comoLlega({}).includes(entrega.REGISTRO),
+);
+ok('En esta máquina no manda a esperar a Dirección', !/Dirección te lo pasa/.test(entrega.comoLlega({})));
+ok('Publicada, Dirección sigue siendo quien lo pasa', /Dirección te lo pasa/.test(entrega.comoLlega({ FUTSALA_PUBLICO: '1' })));
+ok('Publicada, no muestra dónde está el registro', !entrega.comoLlega({ FUTSALA_PUBLICO: '1' }).includes(entrega.REGISTRO));
+
+seccion('23. La sesión dura 30 días, y lo controla el servidor');
+
+{
+  const auth = await import('../server/auth.js');
+  const alguien = uno('SELECT * FROM usuario WHERE activo = 1 LIMIT 1');
+  const valorDe = (cookie) => cookie.split(';')[0].split('=').slice(1).join('=');
+  const conCookie = (cookie) => auth.usuarioDeSesion({ [cookie.split('=')[0]]: valorDe(cookie) });
+  const firmadaHace = (dias) => {
+    const real = Date.now;
+    Date.now = () => real() - dias * 24 * 60 * 60 * 1000;
+    try {
+      return auth.cookieSesion(alguien.id, { seguro: true });
+    } finally {
+      Date.now = real;
+    }
+  };
+
+  ok('El navegador la guarda 30 días', auth.cookieSesion(alguien.id).includes(`Max-Age=${60 * 60 * 24 * 30}`));
+  ok('Recién firmada, entra', conCookie(auth.cookieSesion(alguien.id))?.id === alguien.id);
+  ok('A los 29 días todavía entra', conCookie(firmadaHace(29))?.id === alguien.id);
+  ok('A los 31 días no entra, aunque el navegador la siga mandando', conCookie(firmadaHace(31)) === null);
+  ok('Con fecha futura no entra', conCookie(firmadaHace(-1)) === null);
+  const cuerpoFalso = valorDe(auth.cookieSesion(alguien.id)).split('.');
+  cuerpoFalso[1] = String(Date.now() + 1);
+  ok('Cambiarle la fecha a mano rompe la firma', auth.usuarioDeSesion({ futsala_sesion: cuerpoFalso.join('.') }) === null);
+}
+
+// --- 24. Correo y contraseña, Google y solicitudes de acceso -----------------
+
+seccion('24. Correo y contraseña, Google (Firebase) y solicitudes de acceso');
+{
+  const ingreso = await import('../server/dominio/ingreso.js');
+  const firebase = await import('../server/lib/firebase.js');
+  const { generateKeyPairSync, sign: firmarRsa } = await import('node:crypto');
+  const auth = await import('../server/auth.js');
+  const clave = 'Piloto123!';
+
+  // Registro: queda pendiente y no crea usuario.
+  const antes = uno('SELECT count(*) AS n FROM usuario').n;
+  const s1 = ingreso.registrarse({ nombre: 'Persona Nueva', email: 'Nueva@Example.invalid', clave, repetir: clave });
+  ok('Registrarse deja una solicitud pendiente', s1.estado === 'pendiente' && s1.email === 'nueva@example.invalid');
+  ok('Registrarse no crea usuario ni da permisos', uno('SELECT count(*) AS n FROM usuario').n === antes);
+  ok('La contraseña no se guarda en claro', s1.clave_hash.startsWith('scrypt$') && !s1.clave_hash.includes(clave));
+  rechaza('Dos solicitudes pendientes con el mismo correo', () =>
+    ingreso.registrarse({ nombre: 'Otra', email: 'nueva@example.invalid', clave, repetir: clave }), 'pendiente');
+  rechaza('No se registra un correo que ya tiene usuario', () =>
+    ingreso.registrarse({ nombre: 'Copia', email: colab.email, clave, repetir: clave }), 'ya tiene usuario');
+  rechaza('Contraseña sin signo', () =>
+    ingreso.registrarse({ nombre: 'Débil', email: 'debil@example.invalid', clave: 'Piloto123', repetir: 'Piloto123' }), 'signo');
+  rechaza('Contraseña corta', () =>
+    ingreso.registrarse({ nombre: 'Corta', email: 'corta@example.invalid', clave: 'P1!', repetir: 'P1!' }), '8');
+  rechaza('Las dos contraseñas tienen que coincidir', () =>
+    ingreso.registrarse({ nombre: 'Distinta', email: 'distinta@example.invalid', clave, repetir: 'Otra123!' }), 'no coinciden');
+
+  rechaza('Pendiente: con su contraseña no entra todavía', () =>
+    ingreso.ingresarConClave({ email: 'nueva@example.invalid', clave }), 'pendiente');
+  rechaza('Contraseña equivocada', () =>
+    ingreso.ingresarConClave({ email: 'nueva@example.invalid', clave: 'Otra123!' }), 'incorrectos');
+  rechaza('Correo inexistente: mismo mensaje que contraseña equivocada', () =>
+    ingreso.ingresarConClave({ email: 'nadie@example.invalid', clave }), 'incorrectos');
+
+  // Aprobación.
+  rechaza('Solo Dirección aprueba', () => ingreso.aprobar(colab, s1.id, { rol: 'Ayudante' }), 'Dirección');
+  rechaza('El rol tiene que ser válido', () => ingreso.aprobar(dir1, s1.id, { rol: 'Admin' }), 'rol');
+  const aprobado = ingreso.aprobar(dir1, s1.id, { rol: 'Ayudante' });
+  ok('Aprobar crea el usuario activo con el rol elegido', aprobado.rol === 'Ayudante' && aprobado.activo === 1);
+  ok('La solicitud queda aprobada y apunta al usuario', uno('SELECT * FROM solicitud_acceso WHERE id = ?', s1.id).usuario_id === aprobado.id);
+  ok('Aprobado, entra con su correo y contraseña', ingreso.ingresarConClave({ email: 'NUEVA@example.invalid', clave }).id === aprobado.id);
+  rechaza('Una solicitud resuelta no se vuelve a resolver', () => ingreso.rechazar(dir1, s1.id), 'ya se resolvió');
+  ok('La aprobación queda en el historial', !!uno(`SELECT id FROM historial WHERE entidad_id = ? AND tipo = 'usuario.creado'`, aprobado.id));
+
+  const s2 = ingreso.registrarse({ nombre: 'Rechazable', email: 'rechazo@example.invalid', clave, repetir: clave });
+  ingreso.rechazar(dir1, s2.id);
+  rechaza('Rechazada, no entra', () => ingreso.ingresarConClave({ email: 'rechazo@example.invalid', clave }), 'incorrectos');
+
+  // Mi cuenta: contraseña.
+  rechaza('Cambiar la contraseña exige la actual', () =>
+    ingreso.cambiarClave(aprobado, { actual: 'Mala123!', clave: 'Nueva456!', repetir: 'Nueva456!' }), 'actual');
+  ingreso.cambiarClave(aprobado, { actual: clave, clave: 'Nueva456!', repetir: 'Nueva456!' });
+  ok('Con la actual, la cambia', ingreso.ingresarConClave({ email: aprobado.email, clave: 'Nueva456!' }).id === aprobado.id);
+  ingreso.cambiarClave(colab2, { clave, repetir: clave });
+  ok('Quien entró por enlace crea su primera contraseña', ingreso.ingresarConClave({ email: colab2.email, clave }).id === colab2.id);
+  rechaza('Usuario inactivo no entra aunque la contraseña sea correcta', () => {
+    ejecutar('UPDATE usuario SET clave_hash = ? WHERE id = ?', ingreso.hashClave(clave), inactivo.id);
+    ingreso.ingresarConClave({ email: inactivo.email, clave });
+  }, 'inactivo');
+
+  // Firebase: token firmado con una clave de prueba.
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  firebase.usarClavesDePrueba(new Map([['k1', publicKey]]));
+  const proyecto = 'futsala-prueba';
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const token = ({ email, sub, aud = proyecto, proveedor = 'google.com', clavePrivada = privateKey }) => {
+    const s = Math.floor(Date.now() / 1000);
+    const cuerpo = `${b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${b64({
+      iss: `https://securetoken.google.com/${aud}`, aud, sub: `uid-${sub}`, iat: s, exp: s + 3600,
+      auth_time: s, email, email_verified: true, name: 'Persona Google',
+      firebase: { sign_in_provider: proveedor, identities: { 'google.com': [sub], email: [email] } },
+    })}`;
+    return `${cuerpo}.${firmarRsa('RSA-SHA256', Buffer.from(cuerpo), clavePrivada).toString('base64url')}`;
+  };
+  const ident = await firebase.verificarToken(token({ email: 'g@example.invalid', sub: 'g-1' }), proyecto);
+  ok('Token de Firebase válido: devuelve la identidad Google', ident?.sub === 'g-1' && ident.email === 'g@example.invalid');
+  ok('Token de otro proyecto: no sirve', (await firebase.verificarToken(token({ email: 'g@example.invalid', sub: 'g-1', aud: 'otro' }), proyecto)) === null);
+  const otraClave = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  ok('Token firmado con otra clave: no sirve', (await firebase.verificarToken(token({ email: 'g@example.invalid', sub: 'g-1', clavePrivada: otraClave }), proyecto)) === null);
+  ok('Token de otro proveedor (no Google): no sirve', (await firebase.verificarToken(token({ email: 'g@example.invalid', sub: 'g-1', proveedor: 'password' }), proyecto)) === null);
+  ok('Basura en lugar de token: no sirve', (await firebase.verificarToken('a.b.c', proyecto)) === null);
+
+  // Desafío de un solo uso.
+  const valorCookie = (c) => c.split(';')[0].slice(c.indexOf('=') + 1);
+  const cookies = { futsala_google: valorCookie(firebase.cookieDesafio()) };
+  ok('Ingreso posterior al desafío: vale', firebase.desafioCumplido(cookies, { ingresoEn: Date.now() }));
+  ok('El mismo desafío no sirve dos veces', !firebase.desafioCumplido(cookies, { ingresoEn: Date.now() }));
+  const otra = { futsala_google: valorCookie(firebase.cookieDesafio()) };
+  ok('Ingreso en Google anterior al desafío (token viejo): no vale', !firebase.desafioCumplido(otra, { ingresoEn: Date.now() - 30 * 60000 }));
+  const [marca, azar] = otra.futsala_google.split('.');
+  ok('Desafío con firma falsa: no vale', !firebase.desafioCumplido({ futsala_google: `${marca}.${azar}.falsa` }, { ingresoEn: Date.now() }));
+
+  // Ingreso con Google.
+  const g = (email, sub) => ({ sub, email, nombre: 'Persona Google', ingresoEn: Date.now() });
+  ok('Correo desconocido: queda como solicitud pendiente', ingreso.ingresarConGoogle(g('g@example.invalid', 'g-1')).pendiente === true);
+  ok('Volver a intentar no duplica la solicitud', ingreso.ingresarConGoogle(g('g@example.invalid', 'g-1')).pendiente === true
+    && uno(`SELECT count(*) AS n FROM solicitud_acceso WHERE email = 'g@example.invalid'`).n === 1);
+  const sg = ingreso.solicitudPendiente('g@example.invalid');
+  const ug = ingreso.aprobar(dir1, sg.id, { rol: 'Consulta' });
+  ok('Aprobado, entra con Google', ingreso.ingresarConGoogle(g('g@example.invalid', 'g-1')).usuario?.id === ug.id);
+  ok('Dado de alta por Dirección y sin contraseña: Google con su correo lo vincula',
+    ingreso.ingresarConGoogle(g(consulta.email, 'c-1')).usuario?.id === consulta.id
+      && uno('SELECT google_sub FROM usuario WHERE id = ?', consulta.id).google_sub === 'c-1');
+  rechaza('Con contraseña creada, coincidir el correo no alcanza', () => ingreso.ingresarConGoogle(g(colab2.email, 'x-1')), 'contraseña');
+  rechaza('Otra cuenta Google con un correo ya vinculado', () => ingreso.ingresarConGoogle(g(consulta.email, 'otra-cuenta')), 'otra cuenta');
+  ejecutar('UPDATE usuario SET activo = 0 WHERE id = ?', ug.id);
+  rechaza('Inactivo no entra con Google', () => ingreso.ingresarConGoogle(g('g@example.invalid', 'g-1')), 'inactivo');
+
+  // Vincular desde Mi cuenta.
+  rechaza('Vincular exige la contraseña actual', () => ingreso.vincularGoogle(colab2, g(colab2.email, 'x-1'), 'Mala123!'), 'contraseña');
+  rechaza('Vincular exige el mismo correo', () => ingreso.vincularGoogle(colab2, g('otro@example.invalid', 'x-1'), clave), 'mismo correo');
+  rechaza('Una cuenta Google ya usada no se vincula a otro', () => ingreso.vincularGoogle(colab2, g(colab2.email, 'c-1'), clave), 'otro usuario');
+  ingreso.vincularGoogle(colab2, g(colab2.email, 'x-1'), clave);
+  ok('Vinculado, entra con Google y conserva su contraseña',
+    ingreso.ingresarConGoogle(g(colab2.email, 'x-1')).usuario?.id === colab2.id
+      && ingreso.ingresarConClave({ email: colab2.email, clave }).id === colab2.id);
+
+  ok('Sin variables FUTSALA_FIREBASE_*, Google queda apagado', firebase.configuracion({}) === null);
+  ok('La sesión sigue siendo la misma cookie firmada',
+    auth.usuarioDeSesion({ futsala_sesion: valorCookie(auth.cookieSesion(colab2.id)) })?.id === colab2.id);
+}
+
+seccion('25. Lo que hacía falta para el uso diario');
+
+{
+  // Quien nunca cargó horarios no recibe el aviso de "fuera de horario" en cada reunión.
+  const martes = sumarDias(lunesDe(hoy()), 8);
+  ok(
+    'Sin horarios cargados nunca, no avisa fuera de horario',
+    disponibilidad.revisar(dir2.id, `${martes}T19:00`, `${martes}T20:00`).disponible === true,
+  );
+  disponibilidad.agregarAusencia(dir2, { desde: martes, hasta: martes, motivo: 'Viaje' });
+  ok(
+    'Pero una ausencia cargada se sigue avisando',
+    disponibilidad.revisar(dir2.id, `${martes}T19:00`, `${martes}T20:00`).motivo?.includes('Viaje'),
+  );
+
+  // Una reunión que ya terminó y sigue programada no es "próxima": es algo por resolver.
+  const clubPasada = clubes.crear(dir1, { nombre: 'Club de prueba Pasada', prioridad: '1' });
+  const planPasada = planes.crear(dir1, clubPasada.id, {});
+  const pasada = reuniones.crear(dir1, planPasada.id, {
+    fecha: sumarDias(hoy(), -2),
+    hora: '18:00',
+    director1_id: dir1.id,
+    acta_responsable_id: colab.id,
+  });
+  reuniones.programar(dir1, pasada.id);
+  const futura = reuniones.crear(dir1, planPasada.id, {
+    fecha: sumarDias(hoy(), 2),
+    hora: '18:00',
+    director1_id: dir1.id,
+    acta_responsable_id: colab.id,
+  });
+  reuniones.programar(dir1, futura.id);
+  const tablero = consultas.inicio(dir1);
+  ok('La reunión pasada sin marcar aparece para resolver', tablero.reunionesSinMarcar.some((m) => m.id === pasada.id));
+  ok('Y no aparece entre las próximas', !tablero.proximasReuniones.some((m) => m.id === pasada.id));
+  ok('La futura sigue entre las próximas', tablero.proximasReuniones.some((m) => m.id === futura.id));
+  ok('La futura no se marca como pendiente', !tablero.reunionesSinMarcar.some((m) => m.id === futura.id));
+
+  // Lista de clubes: filtrar por prioridad y por avance, y ordenar por prioridad.
+  const prioridad1 = clubes.listar({ prioridad: '1' });
+  ok('Filtra por prioridad', prioridad1.length > 0 && prioridad1.every((c) => c.prioridad === '1'));
+  const sinReunion = clubes.listar({ avance: 'sin-reunion' });
+  ok('"Sin reunión" no trae clubes con reunión programada', !sinReunion.some((c) => c.id === clubPasada.id));
+  ok('"Con reunión programada" sí lo trae', clubes.listar({ avance: 'agendada' }).some((c) => c.id === clubPasada.id));
+  const ordenados = clubes.listar({ orden: 'prioridad' });
+  ok(
+    'Ordenar por prioridad deja la 1 arriba y respeta el orden',
+    ordenados.every((c, i) => i === 0 || (Number(ordenados[i - 1].prioridad) || 9) <= (Number(c.prioridad) || 9)),
+  );
+  const alfabetico = clubes.listar({});
+  ok(
+    'Sin ordenar por prioridad, sigue por nombre como antes',
+    alfabetico.every((c, k) => k === 0 || alfabetico[k - 1].nombre <= c.nombre),
+  );
+
+  // El ayudante carga el contacto del club; el resto sigue siendo de Dirección.
+  const conContacto = acepta('El ayudante carga el teléfono del club', () =>
+    clubes.editarContacto(colab, clubPasada.id, { contacto_telefono: '11 5555-0000', contacto_nombre: 'Presidente' }),
+  );
+  ok('Queda guardado', clubes.obtener(clubPasada.id).contacto_telefono === '11 5555-0000');
+  ok('Y no toca la prioridad', conContacto && clubes.obtener(clubPasada.id).prioridad === '1');
+  rechaza('Consulta no carga contactos', () => clubes.editarContacto(consulta, clubPasada.id, { contacto_telefono: '1' }));
+  rechaza(
+    'El ayudante no edita el resto de los datos del club',
+    () => clubes.editar(colab, clubPasada.id, { nombre: 'Otro nombre', prioridad: '4' }),
+  );
+  ok(
+    'Queda en el historial quién cargó el contacto',
+    uno("SELECT count(*) AS n FROM historial WHERE tipo = 'club.contacto' AND actor_id = ?", colab.id).n === 1,
+  );
+}
+
+// --- 26. La misma aplicación corre en Cloudflare ----------------------------
+
+seccion('26. La misma aplicación corre en Cloudflare');
+{
+  const { atender } = await import('../server/aplicacion.js');
+  const { usarMotorExterno, textoDelEsquema, enLaNube } = await import('../server/db.js');
+  const { traducirErrorSqlite } = await import('../server/lib/errores.js');
+
+  // Atender un pedido no depende de node:http: así lo usa el Worker.
+  const pedir = (ruta) =>
+    atender({
+      req: { method: 'GET', headers: { host: 'localhost' }, socket: { remoteAddress: '127.0.0.1' } },
+      url: new URL(`http://localhost${ruta}`),
+      leerCuerpo: async () => '',
+    });
+  const ingreso = await pedir('/sesion');
+  ok('La pantalla de ingreso se arma sin servidor HTTP', ingreso.estado === 200 && String(ingreso.cuerpo).includes('<html'));
+  ok('Una dirección inexistente da 404', (await pedir('/no-existe')).estado === 404);
+
+  // Cloudflare agrega el código de SQLite al final de los mensajes de la base.
+  ok(
+    'El mensaje de un disparador llega limpio desde Cloudflare',
+    traducirErrorSqlite(new Error('El historial no se modifica: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)')) ===
+      'El historial no se modifica',
+  );
+  ok(
+    'Y un correo repetido se reconoce igual que en Node',
+    traducirErrorSqlite(new Error('UNIQUE constraint failed: usuario.email: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)')) ===
+      'Ese correo ya está registrado.',
+  );
+
+  // Un motor que, como el Durable Object, rechaza BEGIN y COMMIT sueltos.
+  const esquemaTexto = textoDelEsquema();
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const memoria = new DatabaseSync(':memory:');
+  let transacciones = 0;
+  const motor = {
+    exec(texto) {
+      if (/^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(texto)) throw new Error('BEGIN suelto no permitido');
+      memoria.exec(texto);
+    },
+    prepare: (texto) => memoria.prepare(texto),
+    transaccion(fn) {
+      transacciones += 1;
+      memoria.exec('BEGIN');
+      try {
+        const resultado = fn();
+        memoria.exec('COMMIT');
+        return resultado;
+      } catch (error) {
+        memoria.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    close: () => memoria.close(),
+  };
+  usarMotorExterno({ abrir: () => motor, esquema: esquemaTexto });
+  acepta('La base se arma con el esquema que llega como texto', () => abrirBase());
+  ok('Sabe que está en la nube', enLaNube());
+  ok('Las tablas quedaron creadas', uno('SELECT count(*) AS n FROM usuario').n === 0);
+  ejecutar('CREATE TABLE prueba_nube (x TEXT)');
+  try {
+    enTransaccion(() => {
+      ejecutar("INSERT INTO prueba_nube VALUES ('a')");
+      throw new Error('falla a mitad de camino');
+    });
+  } catch {
+    // esperado
+  }
+  ok('Una transacción que falla no deja nada a medias', uno('SELECT count(*) AS n FROM prueba_nube').n === 0);
+  enTransaccion(() => enTransaccion(() => ejecutar("INSERT INTO prueba_nube VALUES ('b')")));
+  ok('Las transacciones anidadas usan la del motor una sola vez', uno('SELECT count(*) AS n FROM prueba_nube').n === 1);
+  ok('Nunca se mandó un BEGIN suelto', transacciones >= 3);
+}
 
 // --- Cierre -----------------------------------------------------------------
 
