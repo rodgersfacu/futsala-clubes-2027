@@ -12,13 +12,19 @@
 // eso sería un riesgo; para una copia que nadie escribe, es lo contrario: queda fuera de
 // esta máquina sin hacer nada.
 //
+// Con la app en Cloudflare (.env con FUTSALA_MUDANZA y FUTSALA_BASE_URL), la base viva
+// ya no está en esta máquina: se baja completa de la nube y se arma con ella un archivo
+// SQLite igual a los de siempre, que se verifica fila por fila contra lo que llegó.
+// Cloudflare además guarda 30 días de cambios; esto es la copia que queda de este lado.
+//
 // Uso:
 //   npm run respaldo            copia, verifica y rota
 //   npm run respaldo -- --ver   muestra qué respaldos hay, sin tocar nada
+import './lib/entorno.js';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, copyFileSync, statSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, copyFileSync, statSync, appendFileSync, readdirSync, rmSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { RUTA_DB, RAIZ } from '../server/db.js';
+import { RUTA_DB, RAIZ, textoDelEsquema } from '../server/db.js';
 import { ahora, hoy } from '../server/lib/fechas.js';
 
 /** Cuántos respaldos diarios se conservan. Los primeros de cada mes no se borran nunca. */
@@ -28,6 +34,10 @@ const CARPETA = join(RAIZ, 'exportaciones', 'respaldos');
 const REGISTRO = join(CARPETA, 'respaldos.log');
 
 const soloVer = process.argv.includes('--ver');
+const NUBE =
+  process.env.FUTSALA_MUDANZA && process.env.FUTSALA_BASE_URL
+    ? { base: process.env.FUTSALA_BASE_URL.replace(/\/+$/, ''), clave: process.env.FUTSALA_MUDANZA }
+    : null;
 
 mkdirSync(CARPETA, { recursive: true });
 
@@ -37,7 +47,7 @@ if (soloVer) {
 }
 
 try {
-  const destino = respaldar();
+  const destino = NUBE ? await respaldarNube() : respaldar();
   rotar();
   anotar(`ok       ${destino}`);
   console.log(`  Respaldo hecho y verificado: ${destino}`);
@@ -85,6 +95,63 @@ function respaldar() {
   if (diferencias.length > 0) {
     throw new Error(`la copia no coincide con el original en: ${diferencias.join(', ')}`);
   }
+  return destino;
+}
+
+/** Baja la base de Cloudflare y la deja en un archivo SQLite verificado. */
+async function respaldarNube() {
+  const respuesta = await fetch(`${NUBE.base}/_sistema/exportar`, {
+    headers: { authorization: `Bearer ${NUBE.clave}` },
+  });
+  if (!respuesta.ok) throw new Error(`la nube contestó ${respuesta.status}`);
+  const datos = await respuesta.json();
+  if (datos.formato !== 'futsala-1') throw new Error('la nube no devolvió un respaldo');
+
+  // Se arma aparte y se renombra al final: si algo falla, no queda un respaldo a medias
+  // con el nombre de uno bueno.
+  const destino = join(CARPETA, `futsala-${hoy()}.db`);
+  const armando = `${destino}.armando`;
+  if (existsSync(armando)) rmSync(armando);
+  const copia = new DatabaseSync(armando);
+  try {
+    const esquema = textoDelEsquema();
+    copia.exec(esquema);
+    // Los disparadores son reglas para cambios nuevos: el historial que llega ya pasó
+    // por ellas. Se sacan para copiar y se vuelven a crear con el esquema.
+    for (const { name } of copia.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger'`).all()) {
+      copia.exec(`DROP TRIGGER "${name}"`);
+    }
+    // Las tablas llegan en orden alfabético, no en el de sus referencias: se cargan con
+    // las claves foráneas apagadas y abajo se revisan todas juntas.
+    copia.exec('PRAGMA foreign_keys = OFF');
+    copia.exec('BEGIN');
+    for (const [tabla, filas] of Object.entries(datos.tablas)) {
+      for (const fila of filas) {
+        const columnas = Object.keys(fila);
+        copia
+          .prepare(
+            `INSERT INTO "${tabla}" (${columnas.map((c) => `"${c}"`).join(', ')}) VALUES (${columnas.map(() => '?').join(', ')})`,
+          )
+          .run(...columnas.map((c) => fila[c]));
+      }
+    }
+    copia.exec('COMMIT');
+    copia.exec(esquema);
+
+    const integridad = Object.values(copia.prepare('PRAGMA integrity_check').get())[0];
+    if (integridad !== 'ok') throw new Error(`la copia no pasa el chequeo de integridad: ${integridad}`);
+    const rotas = copia.prepare('PRAGMA foreign_key_check').all().length;
+    if (rotas > 0) throw new Error(`la copia tiene ${rotas} referencias rotas`);
+    const despues = inventario(copia);
+    const diferencias = Object.keys(datos.tablas).filter((t) => datos.tablas[t].length !== despues[t]);
+    if (diferencias.length > 0) {
+      throw new Error(`la copia no coincide con la nube en: ${diferencias.join(', ')}`);
+    }
+  } finally {
+    copia.close();
+  }
+  if (existsSync(destino)) rmSync(destino);
+  renameSync(armando, destino);
   return destino;
 }
 
@@ -145,8 +212,13 @@ function mostrar() {
   }
   console.log(`  Total: ${respaldos.length}`);
   console.log('');
-  console.log('  Para restaurar: parar la aplicación y copiar el archivo elegido sobre');
-  console.log(`    ${RUTA_DB}`);
+  if (NUBE) {
+    console.log('  La base vive en Cloudflare: para volver a un momento de los últimos 30 días se');
+    console.log('  usa la recuperación de Cloudflare. Estos archivos son la copia de este lado.');
+  } else {
+    console.log('  Para restaurar: parar la aplicación y copiar el archivo elegido sobre');
+    console.log(`    ${RUTA_DB}`);
+  }
   console.log('');
 }
 
