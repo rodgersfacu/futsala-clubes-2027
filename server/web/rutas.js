@@ -1,4 +1,4 @@
-import { todos, uno, enTransaccion, RUTA_DB } from '../db.js';
+import { todos, uno, enTransaccion, RUTA_DB, enLaNube } from '../db.js';
 import * as auth from '../auth.js';
 import { ErrorNegocio, ErrorNoEncontrado, ErrorPermiso } from '../lib/errores.js';
 import { hoy, fechaCorta, lunesDe, domingoDe, sumarDias, mesDe, ahoraLocal } from '../lib/fechas.js';
@@ -998,7 +998,7 @@ function verExportar(ctx) {
           nombre,
           filas: uno(`SELECT count(*) AS n FROM ${nombre}`).n,
         })),
-        rutaBase: RUTA_DB,
+        rutaBase: enLaNube() ? null : RUTA_DB,
       },
     }),
   };
@@ -1033,7 +1033,7 @@ function verAcerca(ctx) {
     html: paginaAcerca.render({
       ...ctx,
       datos: {
-        rutaBase: RUTA_DB,
+        rutaBase: enLaNube() ? null : RUTA_DB,
         resumenPruebas:
           'Las pruebas crean su propia base temporal y no tocan los datos de esta instalación. ' +
           'Ninguna prueba envía mensajes ni usa servicios externos.',

@@ -2214,6 +2214,81 @@ seccion('25. Lo que hacía falta para el uso diario');
   );
 }
 
+// --- 26. La misma aplicación corre en Cloudflare ----------------------------
+
+seccion('26. La misma aplicación corre en Cloudflare');
+{
+  const { atender } = await import('../server/aplicacion.js');
+  const { usarMotorExterno, textoDelEsquema, enLaNube } = await import('../server/db.js');
+  const { traducirErrorSqlite } = await import('../server/lib/errores.js');
+
+  // Atender un pedido no depende de node:http: así lo usa el Worker.
+  const pedir = (ruta) =>
+    atender({
+      req: { method: 'GET', headers: { host: 'localhost' }, socket: { remoteAddress: '127.0.0.1' } },
+      url: new URL(`http://localhost${ruta}`),
+      leerCuerpo: async () => '',
+    });
+  const ingreso = await pedir('/sesion');
+  ok('La pantalla de ingreso se arma sin servidor HTTP', ingreso.estado === 200 && String(ingreso.cuerpo).includes('<html'));
+  ok('Una dirección inexistente da 404', (await pedir('/no-existe')).estado === 404);
+
+  // Cloudflare agrega el código de SQLite al final de los mensajes de la base.
+  ok(
+    'El mensaje de un disparador llega limpio desde Cloudflare',
+    traducirErrorSqlite(new Error('El historial no se modifica: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)')) ===
+      'El historial no se modifica',
+  );
+  ok(
+    'Y un correo repetido se reconoce igual que en Node',
+    traducirErrorSqlite(new Error('UNIQUE constraint failed: usuario.email: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)')) ===
+      'Ese correo ya está registrado.',
+  );
+
+  // Un motor que, como el Durable Object, rechaza BEGIN y COMMIT sueltos.
+  const esquemaTexto = textoDelEsquema();
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const memoria = new DatabaseSync(':memory:');
+  let transacciones = 0;
+  const motor = {
+    exec(texto) {
+      if (/^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(texto)) throw new Error('BEGIN suelto no permitido');
+      memoria.exec(texto);
+    },
+    prepare: (texto) => memoria.prepare(texto),
+    transaccion(fn) {
+      transacciones += 1;
+      memoria.exec('BEGIN');
+      try {
+        const resultado = fn();
+        memoria.exec('COMMIT');
+        return resultado;
+      } catch (error) {
+        memoria.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    close: () => memoria.close(),
+  };
+  usarMotorExterno({ abrir: () => motor, esquema: esquemaTexto });
+  acepta('La base se arma con el esquema que llega como texto', () => abrirBase());
+  ok('Sabe que está en la nube', enLaNube());
+  ok('Las tablas quedaron creadas', uno('SELECT count(*) AS n FROM usuario').n === 0);
+  ejecutar('CREATE TABLE prueba_nube (x TEXT)');
+  try {
+    enTransaccion(() => {
+      ejecutar("INSERT INTO prueba_nube VALUES ('a')");
+      throw new Error('falla a mitad de camino');
+    });
+  } catch {
+    // esperado
+  }
+  ok('Una transacción que falla no deja nada a medias', uno('SELECT count(*) AS n FROM prueba_nube').n === 0);
+  enTransaccion(() => enTransaccion(() => ejecutar("INSERT INTO prueba_nube VALUES ('b')")));
+  ok('Las transacciones anidadas usan la del motor una sola vez', uno('SELECT count(*) AS n FROM prueba_nube').n === 1);
+  ok('Nunca se mandó un BEGIN suelto', transacciones >= 3);
+}
+
 // --- Cierre -----------------------------------------------------------------
 
 cerrarBase();

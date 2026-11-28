@@ -1,0 +1,42 @@
+# Publicación en Cloudflare (cuenta futsala.it). Sin secretos: FUTSALA_SECRETO y
+# FUTSALA_MUDANZA se cargan con `npx wrangler secret put`, nunca acá.
+name = "futsala-reuniones"
+main = "server/cloudflare/worker.js"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+
+# - El dominio principal va como ruta: el Worker atiende antes de que el pedido llegue al
+#   registro DNS del túnel viejo de la laptop. Para volver atrás alcanza con sacar esta
+#   línea y publicar: el túnel sigue ahí.
+# - ensayo.* tiene su propia base, para probar sin tocar la real (ver worker.js).
+# - nube.* llega a la base real; se usó para mudarla y sirve para mantenimiento.
+routes = [
+  { pattern = "futsalagestion.com.ar/*", zone_name = "futsalagestion.com.ar" },
+  { pattern = "ensayo.futsalagestion.com.ar", custom_domain = true },
+  { pattern = "nube.futsalagestion.com.ar", custom_domain = true },
+]
+
+# Los archivos de public/ los sirve Cloudflare sin pasar por la aplicación.
+[assets]
+directory = "./public"
+
+# La base: un Durable Object con SQLite propio.
+[[durable_objects.bindings]]
+name = "BASE"
+class_name = "BaseFutsala"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BaseFutsala"]
+
+# esquema.sql viaja como texto dentro del Worker.
+[[rules]]
+type = "Text"
+globs = ["**/*.sql"]
+fallthrough = true
+
+[vars]
+FUTSALA_PUBLICO = "1"
+FUTSALA_PROXY = "1"
+FUTSALA_BASE_URL = "https://futsalagestion.com.ar"

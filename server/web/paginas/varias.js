@@ -331,12 +331,19 @@ export function exportar({ usuario, csrf, avisos, datos }) {
         </ul>`,
     })}
     ${ui.tarjeta({
-      titulo: 'Copia del archivo de base',
-      cuerpo: html`
+      titulo: datos.rutaBase ? 'Copia del archivo de base' : 'Respaldo de la base',
+      cuerpo: datos.rutaBase
+        ? html`
         <p>
           Toda la información vive en un único archivo SQLite:
           <span class="mono">${datos.rutaBase}</span>. Copiarlo con la aplicación detenida
           es un respaldo completo; restaurarlo es volver a ponerlo en su lugar.
+        </p>`
+        : html`
+        <p>
+          La base vive en Cloudflare (SQLite de un Durable Object), que guarda los cambios de
+          los últimos 30 días y permite volver a cualquier momento de ese plazo. Además, cada
+          noche se baja una copia completa con <span class="mono">node scripts/nube.js respaldo</span>.
         </p>`,
     })}`;
 
